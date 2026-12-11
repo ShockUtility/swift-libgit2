@@ -307,7 +307,7 @@ final class FinderViewModel: ObservableObject {
         generation: UInt64
     ) {
         let folderURLsToCheck = builtItems
-            .filter { $0.isDirectory && folderSummaryCache[$0.url] == nil }
+            .filter { $0.isDirectory && !Self.isGitMetadataURL($0.url) && folderSummaryCache[$0.url] == nil }
             .map(\.url)
 
         guard !folderURLsToCheck.isEmpty else { return }
@@ -383,7 +383,9 @@ final class FinderViewModel: ObservableObject {
             return .failure("Cannot open \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)")
         }
 
-        let repoInfo = loadRepositoryStatus(for: targetURL)
+        let repoInfo = isGitMetadataURL(targetURL)
+            ? RepoStatusResult(workdirURL: nil, changeMap: [:], folderAggregates: [:], banner: .notARepository)
+            : loadRepositoryStatus(for: targetURL)
         var builtItems: [FinderItem] = []
         builtItems.reserveCapacity(rawURLs.count)
 
@@ -397,16 +399,17 @@ final class FinderViewModel: ObservableObject {
             let modDate = resourceValues?.contentModificationDate
             let kindDesc = resourceValues?.localizedTypeDescription ?? (isDirectory ? "Folder" : "Document")
 
-            let relPath = relativePath(of: fileURL, to: repoInfo.workdirURL)
+            let isGitMetadata = isGitMetadataURL(fileURL)
+            let relPath = isGitMetadata ? nil : relativePath(of: fileURL, to: repoInfo.workdirURL)
             if let relPath {
                 seenRelativePaths.insert(relPath)
             }
 
             let change = relPath.flatMap { repoInfo.changeMap[$0] }
-            let mark = isDirectory ? nil : change.flatMap { GitFileMark.from(status: $0.status) }
-            let tooltip = isDirectory ? nil : change.map { GitFileMark.tooltip(for: $0) }
-            let aggregate = isDirectory ? relPath.flatMap { repoInfo.folderAggregates[$0] } : nil
-            let cachedSummary = isDirectory ? cachedSummaries[fileURL] : nil
+            let mark = (isDirectory || isGitMetadata) ? nil : change.flatMap { GitFileMark.from(status: $0.status) }
+            let tooltip = (isDirectory || isGitMetadata) ? nil : change.map { GitFileMark.tooltip(for: $0) }
+            let aggregate = (isDirectory && !isGitMetadata) ? relPath.flatMap { repoInfo.folderAggregates[$0] } : nil
+            let cachedSummary = (isDirectory && !isGitMetadata) ? cachedSummaries[fileURL] : nil
 
             builtItems.append(
                 FinderItem(
@@ -472,7 +475,8 @@ final class FinderViewModel: ObservableObject {
     }
 
     private nonisolated static func loadRepositoryStatus(for folderURL: URL) -> RepoStatusResult {
-        guard let repo = try? GitRepository(url: folderURL, searchParentDirectories: true) else {
+        guard !isGitMetadataURL(folderURL),
+              let repo = try? GitRepository(url: folderURL, searchParentDirectories: true) else {
             return RepoStatusResult(workdirURL: nil, changeMap: [:], folderAggregates: [:], banner: .notARepository)
         }
         defer { repo.close() }
@@ -494,6 +498,7 @@ final class FinderViewModel: ObservableObject {
             var folderBuckets: [String: [GitFileMark: Int]] = [:]
 
             for change in changes {
+                if isGitMetadataRelativePath(change.path) { continue }
                 map[change.path] = change
                 guard let mark = GitFileMark.from(status: change.status) else { continue }
 
@@ -572,5 +577,13 @@ final class FinderViewModel: ObservableObject {
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         guard targetPath.hasPrefix(prefix) else { return nil }
         return String(targetPath.dropFirst(prefix.count))
+    }
+
+    private nonisolated static func isGitMetadataURL(_ url: URL) -> Bool {
+        url.standardizedFileURL.pathComponents.contains(".git")
+    }
+
+    private nonisolated static func isGitMetadataRelativePath(_ path: String) -> Bool {
+        path.split(separator: "/").contains(".git")
     }
 }
