@@ -294,6 +294,7 @@ struct ContentView: View {
 
                     if let mark = item.gitMark {
                         GitMarkBadge(mark: mark, size: 16)
+                            .layoutPriority(1)
                             .help(item.gitTooltip ?? mark.title)
                     }
 
@@ -310,10 +311,13 @@ struct ContentView: View {
                     if let repoBadge = item.repoBadge {
                         Text(repoBadge)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 1.5)
                             .background(Color.accentColor.opacity(0.14), in: Capsule())
                             .foregroundStyle(Color.accentColor)
+                            .layoutPriority(1)
                             .help("Git repository: \(repoBadge)")
                     } else if let agg = item.folderAggregate {
                         HStack(spacing: 3) {
@@ -323,15 +327,21 @@ struct ContentView: View {
                             Text("\(agg.changedCount)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(agg.dominantMark.color)
+                                .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(agg.dominantMark.color.opacity(0.13), in: Capsule())
+                        .layoutPriority(1)
                         .help(agg.tooltip)
                     }
+
+                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .width(min: 220, ideal: 320)
+            .width(min: 240, ideal: 340)
 
             TableColumn("Git", value: \.statusSortRank) { item in
                 if let mark = item.gitMark {
