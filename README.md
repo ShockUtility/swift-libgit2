@@ -19,7 +19,7 @@ if let summary = GitStatusBadge.summary(forFolder: folderURL) {
 
 ## 왜 만들었나
 
-DuoFinder(macOS 파인더 대체 앱)는 App Sandbox + Hardened Runtime 앱이라 시스템 `git` 실행이 막혀 있다. 폴더 목록에 브랜치명·변경 개수·ahead/behind 배지를 달려면 git 을 라이브러리로 써야 하고, 그래서 libgit2 가 필요하다.
+macOS 파인더 대체 앱은 App Sandbox + Hardened Runtime 환경이라 시스템 `git` 실행이 막혀 있다. 폴더 목록에 브랜치명·변경 개수·ahead/behind 배지를 달려면 git 을 라이브러리로 써야 하고, 그래서 libgit2 가 필요하다.
 
 서드파티 SPM 래퍼(`Formkunft/swift-libgit2`, `swift-developer-tools/swift-libgit2`, `libgit2-apple`)도 같은 일을 하지만, 그 패키지의 관리가 끊기면 태그된 버전이 더 이상 빌드되지 않게 된다. libgit2 소스를 우리 저장소에 두면 그 위험이 없어지고, 올리고 싶을 때만 우리가 올린다.
 
@@ -40,7 +40,7 @@ dependencies: [
 ],
 targets: [
     .target(
-        name: "DuoFinder",
+        name: "MyApp",
         dependencies: [
             .product(name: "SwiftLibGit2", package: "swift-libgit2"),
         ]
@@ -96,7 +96,7 @@ let enclosing = try GitRepository(url: someFileURL, searchParentDirectories: tru
 ```sh
 swift build
 swift test
-swift run BadgeDemo . ~/Projects/DuoFinder
+swift run BadgeDemo . ~/Projects/SomeProject
 ```
 
 ## 구조

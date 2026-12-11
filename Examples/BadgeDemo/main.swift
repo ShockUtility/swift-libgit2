@@ -3,7 +3,7 @@ import SwiftLibGit2
 
 // 폴더를 인자로 받아 배지 문구를 출력하는 예제.
 //
-//   swift run BadgeDemo . ~/Projects/DuoFinder
+//   swift run BadgeDemo . ~/Projects/SomeProject
 //
 // git 저장소가 아닌 폴더는 "-" 로 표시한다.
 
