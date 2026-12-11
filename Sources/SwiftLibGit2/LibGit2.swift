@@ -39,7 +39,7 @@ public enum LibGit2 {
         if mask & GIT_FEATURE_HTTPS.rawValue != 0 { names.append("https") }
         if mask & GIT_FEATURE_SSH.rawValue != 0 { names.append("ssh") }
         if mask & GIT_FEATURE_NSEC.rawValue != 0 { names.append("nsec") }
-        if mask & GIT_FEATURE_NTLM.rawValue != 0 { names.append("ntlm") }
+        if mask & GIT_FEATURE_AUTH_NTLM.rawValue != 0 { names.append("ntlm") }
         return names
     }
 }

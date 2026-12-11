@@ -177,6 +177,85 @@ public final class GitRepository {
         return summary
     }
 
+    /// 저장소 내 변경된 파일 목록을 한 번의 `git_status_list_new` 호출로 읽어온다.
+    ///
+    /// - Parameters:
+    ///   - includeUntracked: untracked(`workdirNew`) 파일을 포함할지.
+    ///   - recurseUntrackedDirectories: untracked 폴더 내부 파일까지 풀어서 돌려줄지.
+    ///   - includeIgnored: `.gitignore` 대상 파일까지 포함할지.
+    ///   - detectRenames: HEAD↔index, index↔workdir 이름 변경(`R`) 감지 여부.
+    /// - Returns: 저장소 루트 기준 상대 경로와 상태 플래그를 담은 `GitFileChange` 배열.
+    public func changes(
+        includeUntracked: Bool = true,
+        recurseUntrackedDirectories: Bool = true,
+        includeIgnored: Bool = false,
+        detectRenames: Bool = true
+    ) throws -> [GitFileChange] {
+        var options = git_status_options()
+        let initCode = git_status_options_init(&options, UInt32(GIT_STATUS_OPTIONS_VERSION))
+        guard initCode == 0 else {
+            throw GitError.last(operation: "git_status_options_init", code: initCode)
+        }
+
+        options.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR
+        var flags: UInt32 = GIT_STATUS_OPT_EXCLUDE_SUBMODULES.rawValue
+        if includeUntracked {
+            flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED.rawValue
+            if recurseUntrackedDirectories {
+                flags |= GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS.rawValue
+            }
+        }
+        if includeIgnored {
+            flags |= GIT_STATUS_OPT_INCLUDE_IGNORED.rawValue
+        }
+        if detectRenames {
+            flags |= GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX.rawValue
+            flags |= GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR.rawValue
+        }
+        options.flags = flags
+
+        var list: OpaquePointer?
+        let code = git_status_list_new(&list, handle, &options)
+        guard code == 0, let list else {
+            throw GitError.last(operation: "git_status_list_new", code: code)
+        }
+        defer { git_status_list_free(list) }
+
+        let count = git_status_list_entrycount(list)
+        guard count > 0 else { return [] }
+
+        var result: [GitFileChange] = []
+        result.reserveCapacity(count)
+
+        for index in 0..<count {
+            guard let entry = git_status_byindex(list, index) else { continue }
+            let status = GitFileStatus(rawValue: entry.pointee.status.rawValue)
+
+            let wtDelta = entry.pointee.index_to_workdir
+            let idxDelta = entry.pointee.head_to_index
+
+            let cPath = wtDelta?.pointee.new_file.path
+                ?? idxDelta?.pointee.new_file.path
+                ?? wtDelta?.pointee.old_file.path
+                ?? idxDelta?.pointee.old_file.path
+
+            guard let cPath else { continue }
+            let path = String(cString: cPath)
+
+            var oldPath: String?
+            if status.contains(.indexRenamed), let cOld = idxDelta?.pointee.old_file.path {
+                let candidate = String(cString: cOld)
+                if candidate != path { oldPath = candidate }
+            } else if status.contains(.workdirRenamed), let cOld = wtDelta?.pointee.old_file.path {
+                let candidate = String(cString: cOld)
+                if candidate != path { oldPath = candidate }
+            }
+
+            result.append(GitFileChange(path: path, oldPath: oldPath, status: status))
+        }
+        return result
+    }
+
     // MARK: - 내부
 
     private func headReference() -> OpaquePointer? {
