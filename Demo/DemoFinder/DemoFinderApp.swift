@@ -1,4 +1,5 @@
 import AppKit
+import SwiftLibGit2
 import SwiftUI
 
 final class DemoFinderAppDelegate: NSObject, NSApplicationDelegate {
@@ -23,7 +24,12 @@ struct DemoFinderApp: App {
             let expanded = (arg as NSString).expandingTildeInPath
             initialURL = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
         } else {
-            initialURL = FileManager.default.homeDirectoryForCurrentUser
+            let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            if GitStatusBadge.isRepository(at: cwd) {
+                initialURL = cwd
+            } else {
+                initialURL = FileManager.default.homeDirectoryForCurrentUser
+            }
         }
         _viewModel = StateObject(wrappedValue: FinderViewModel(initialURL: initialURL))
     }
@@ -31,14 +37,61 @@ struct DemoFinderApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(viewModel: viewModel)
-                .frame(minWidth: 780, minHeight: 500)
+                .frame(minWidth: 920, minHeight: 560)
         }
+        .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open Folder…") {
+                    viewModel.openFolderPanel()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+            }
+
+            CommandMenu("Go") {
+                Button("Back") {
+                    viewModel.goBack()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!viewModel.canGoBack)
+
+                Button("Forward") {
+                    viewModel.goForward()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!viewModel.canGoForward)
+
+                Button("Enclosing Folder") {
+                    viewModel.goUp()
+                }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(!viewModel.canGoUp)
+
+                Divider()
+
+                Button("Go to Folder…") {
+                    viewModel.isShowingGoToFolder = true
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
+
             CommandGroup(after: .sidebar) {
                 Button(viewModel.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files") {
                     viewModel.toggleHiddenFiles()
                 }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
+
+                Button(viewModel.showChangedOnly ? "Show All Files" : "Show Changed Files Only") {
+                    viewModel.toggleChangedOnly()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button(viewModel.showInspector ? "Hide Inspector" : "Show Inspector") {
+                    viewModel.toggleInspector()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Divider()
 
                 Button("Refresh") {
                     viewModel.refresh()
