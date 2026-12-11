@@ -23,7 +23,6 @@ let libgit2AppleDefines: [CSetting] = [
     .define("GIT_USE_STAT_MTIMESPEC"),
     .define("GIT_QSORT_BSD"),
     .define("GIT_IO_POLL"),
-    .define("GIT_RAND_GETENTROPY"),
     // 해시: macOS 는 CommonCrypto 사용
     .define("GIT_SHA1_COMMON_CRYPTO"),
     .define("GIT_SHA256_COMMON_CRYPTO"),
@@ -49,6 +48,9 @@ let libgit2AppleDefines: [CSetting] = [
     .define("NEWLINE_DEFAULT", to: "2"),
     .define("MAX_NAME_SIZE", to: "128"),
     .define("MAX_NAME_COUNT", to: "10000"),
+    // macOS SDK 의 <search.h> (Darwin 모듈) 에 정의된 struct entry 와
+    // vendor/libgit2/deps/xdiff/xpatience.c 의 struct entry 충돌 방지
+    .define("_SEARCH_H_"),
 ]
 
 let package = Package(
@@ -117,6 +119,11 @@ let package = Package(
             name: "BadgeDemo",
             dependencies: ["SwiftLibGit2"],
             path: "Examples/BadgeDemo"
+        ),
+        .executableTarget(
+            name: "DemoFinder",
+            dependencies: ["SwiftLibGit2"],
+            path: "demo/DemoFinder"
         ),
         .testTarget(
             name: "SwiftLibGit2Tests",
