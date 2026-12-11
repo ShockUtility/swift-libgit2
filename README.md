@@ -13,8 +13,8 @@ if let summary = GitStatusBadge.summary(forFolder: folderURL) {
 ## 무엇인가
 
 - `vendor/libgit2` — libgit2 **1.9.7** 원본 소스(include, src/libgit2, src/util, deps/xdiff·pcre2·llhttp). 빌드는 CMake 없이 SwiftPM C 타겟이 직접 한다.
-- `Sources/SwiftLibGit2` — 저장소 열기, HEAD 브랜치, status 집계(staged/changed/conflicted), ahead/behind, 해제(defer/close) 처리.
-- `Examples/BadgeDemo` — 폴더 경로를 받아 배지 문구를 출력하는 실행 예제.
+- `Sources/SwiftLibGit2` — 저장소 열기, HEAD 브랜치, status 집계(staged/changed/conflicted), 파일별 변경 목록, ahead/behind, 해제(defer/close) 처리.
+- `demo/DemoFinder` — 파일·폴더 행별 git 마크를 표시하는 macOS SwiftUI 파인더 데모 앱.
 - `Scripts/update-libgit2.sh` — libgit2 새 버전으로 벤더 소스를 다시 채우는 스크립트.
 
 ## 왜 만들었나
@@ -76,8 +76,9 @@ let enclosing = try GitRepository(url: someFileURL, searchParentDirectories: tru
 | 타입 | 역할 |
 | --- | --- |
 | `LibGit2` | `git_libgit2_init()` 1회 처리, `LibGit2.version`, `LibGit2.features` |
-| `GitRepository` | 저장소 핸들. `init(url:searchParentDirectories:)`, `close()`, `headBranchName`, `isHeadDetached`, `status(...)`, `aheadBehind()`, `snapshot(...)` |
+| `GitRepository` | 저장소 핸들. `init(url:searchParentDirectories:)`, `close()`, `headBranchName`, `isHeadDetached`, `status(...)`, `changes(...)`, `aheadBehind()`, `snapshot(...)` |
 | `GitStatusSummary` | `branch`, `ahead`, `behind`, `staged`, `changed`, `conflicted`, `isDirty`, `badgeText` |
+| `GitFileChange` / `GitFileStatus` | 파일별 상대 경로(`path`, `oldPath`)와 `git_status_t` 플래그(`indexNew`, `workdirModified`, `workdirNew`, `workdirDeleted`, `indexRenamed`, `conflicted` 등) |
 | `GitStatusBadge` | `summary(forFolder:)`, `isRepository(at:)` |
 | `GitError` | 실패한 API 이름 + libgit2 오류 코드/메시지 |
 
@@ -96,8 +97,34 @@ let enclosing = try GitRepository(url: someFileURL, searchParentDirectories: tru
 ```sh
 swift build
 swift test
-swift run BadgeDemo . ~/Projects/SomeProject
+swift run DemoFinder .
 ```
+
+## 데모 파인더 앱 (`DemoFinder`)
+
+`demo/DemoFinder` 에 `SwiftLibGit2` 만 의존하는 macOS SwiftUI 파인더 데모가 들어 있다. 폴더를 열 때 `GitRepository.changes(...)` 를 한 번만 호출해 경로→상태 맵으로 캐시하고, FSEvents 로 변경을 감지해 갱신한다.
+
+### 빌드와 실행
+
+```sh
+swift build --product DemoFinder
+swift run DemoFinder
+# 특정 저장소 폴더를 바로 열려면 경로를 인자로 넘긴다:
+swift run DemoFinder .
+```
+
+### 행별 git 마크 의미
+
+| 마크 | 색상 | 의미 |
+| --- | --- | --- |
+| `A` | 초록 | 스테이징된 새 파일 (`indexNew`) |
+| `M` | 주황 | 수정된 파일 (`indexModified` / `workdirModified` / `typechange`) |
+| `N` | 초록 | 추적되지 않은 새 파일 (`workdirNew`, untracked) |
+| `D` | 빨강 | 삭제된 파일 (`indexDeleted` / `workdirDeleted`) |
+| `R` | 파랑 | 이름 변경된 파일 (`indexRenamed` / `workdirRenamed`) |
+| `!` | 보라 | 병합 충돌 파일 (`conflicted`) |
+
+폴더 행에는 그 폴더 자체가 git 저장소일 때만 요약 배지(예: `main *3`)가 표시되며, 일반 폴더에는 배지가 표시되지 않는다.
 
 ## 구조
 
@@ -105,7 +132,7 @@ swift run BadgeDemo . ~/Projects/SomeProject
 Package.swift
 Scripts/update-libgit2.sh          # 벤더 소스 갱신
 Sources/SwiftLibGit2/              # Swift API
-Examples/BadgeDemo/                # 실행 예제
+demo/DemoFinder/                   # SwiftUI 파인더 데모 앱
 Tests/SwiftLibGit2Tests/           # 단위 테스트
 vendor/libgit2/                    # libgit2 1.9.7 (CMake 파일 없음)
   include/  src/libgit2/  src/util/
