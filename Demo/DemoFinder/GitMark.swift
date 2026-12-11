@@ -1,13 +1,28 @@
 import SwiftUI
 import SwiftLibGit2
 
-enum GitFileMark: String, CaseIterable {
+/// 파일 행에 표시하는 단일 Git 상태 마크.
+enum GitFileMark: String, CaseIterable, Identifiable {
+    case conflicted = "!"
+    case deleted = "D"
     case added = "A"
+    case renamed = "R"
     case modified = "M"
     case untracked = "N"
-    case deleted = "D"
-    case renamed = "R"
-    case conflicted = "!"
+
+    var id: String { rawValue }
+
+    /// 폴더 집계 및 정렬 시 우선순위 (낮을수록 높은 우선순위).
+    var priority: Int {
+        switch self {
+        case .conflicted: return 0
+        case .deleted: return 1
+        case .added: return 2
+        case .renamed: return 3
+        case .modified: return 4
+        case .untracked: return 5
+        }
+    }
 
     var color: Color {
         switch self {
@@ -37,6 +52,17 @@ enum GitFileMark: String, CaseIterable {
         }
     }
 
+    var shortLabel: String {
+        switch self {
+        case .added: return "Added"
+        case .modified: return "Modified"
+        case .untracked: return "Untracked"
+        case .deleted: return "Deleted"
+        case .renamed: return "Renamed"
+        case .conflicted: return "Conflicted"
+        }
+    }
+
     static func from(status: GitFileStatus) -> GitFileMark? {
         if status.contains(.conflicted) { return .conflicted }
         if status.contains(.indexNew) { return .added }
@@ -53,13 +79,14 @@ enum GitFileMark: String, CaseIterable {
         return nil
     }
 
-    static func tooltip(for change: GitFileChange) -> String {
+    static func detailFlags(for change: GitFileChange) -> [String] {
         var parts: [String] = []
         let status = change.status
         if status.contains(.conflicted) { parts.append("Conflicted") }
         if status.contains(.indexNew) { parts.append("Added (Staged)") }
         if status.contains(.indexModified) { parts.append("Modified (Staged)") }
         if status.contains(.indexDeleted) { parts.append("Deleted (Staged)") }
+        if status.contains(.indexTypeChange) { parts.append("Type Changed (Staged)") }
         if status.contains(.indexRenamed) {
             if let oldPath = change.oldPath {
                 parts.append("Renamed from \(oldPath) (Staged)")
@@ -70,6 +97,7 @@ enum GitFileMark: String, CaseIterable {
         if status.contains(.workdirNew) { parts.append("Untracked (New File)") }
         if status.contains(.workdirModified) { parts.append("Modified (Working Tree)") }
         if status.contains(.workdirDeleted) { parts.append("Deleted (Working Tree)") }
+        if status.contains(.workdirTypeChange) { parts.append("Type Changed (Working Tree)") }
         if status.contains(.workdirRenamed) {
             if let oldPath = change.oldPath {
                 parts.append("Renamed from \(oldPath) (Working Tree)")
@@ -77,9 +105,31 @@ enum GitFileMark: String, CaseIterable {
                 parts.append("Renamed (Working Tree)")
             }
         }
+        return parts
+    }
+
+    static func tooltip(for change: GitFileChange) -> String {
+        let parts = detailFlags(for: change)
         if parts.isEmpty {
-            return "Git status: \(status.rawValue)"
+            return "Git status: \(change.status.rawValue)"
         }
         return parts.joined(separator: " • ")
+    }
+}
+
+/// 현재 저장소 내부 하위 폴더에 포함된 변경 파일 집계.
+struct FolderGitAggregate: Equatable, Hashable, Sendable {
+    let dominantMark: GitFileMark
+    let changedCount: Int
+    let countsByMark: [GitFileMark: Int]
+
+    var tooltip: String {
+        let breakdown = GitFileMark.allCases
+            .compactMap { mark -> String? in
+                guard let count = countsByMark[mark], count > 0 else { return nil }
+                return "\(mark.shortLabel): \(count)"
+            }
+            .joined(separator: ", ")
+        return "\(changedCount) changed item\(changedCount == 1 ? "" : "s") inside (\(breakdown))"
     }
 }

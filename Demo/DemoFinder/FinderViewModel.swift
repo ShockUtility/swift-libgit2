@@ -1,23 +1,35 @@
+import AppKit
 import Foundation
 import SwiftLibGit2
+import UniformTypeIdentifiers
 
 @MainActor
 final class FinderViewModel: ObservableObject {
     @Published private(set) var currentURL: URL
     @Published private(set) var items: [FinderItem] = []
-    @Published var selectedItemID: String?
+    @Published var selection = Set<FinderItem.ID>()
+    @Published var sortOrder: [KeyPathComparator<FinderItem>] = [
+        KeyPathComparator(\.name, comparator: .localizedStandard),
+    ]
+    @Published var searchText: String = ""
     @Published var showHiddenFiles: Bool = false
+    @Published var showChangedOnly: Bool = false
+    @Published var showInspector: Bool = true
+    @Published var isShowingGoToFolder: Bool = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var repoBanner: RepoStatusBanner = .notARepository
     @Published private(set) var isLoading: Bool = false
+    @Published private(set) var recentRepositories: [SidebarLocation] = []
 
     let sidebarLocations: [SidebarLocation]
 
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
     private var changeMapCache: [String: GitFileChange] = [:]
-    private var folderBadgeCache: [URL: String] = [:]
+    private var folderSummaryCache: [URL: GitStatusSummary] = [:]
+    private var loadTask: Task<Void, Never>?
     private var badgeLoadTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
     private var watcher: DirectoryWatcher?
 
     init(initialURL: URL) {
@@ -35,21 +47,61 @@ final class FinderViewModel: ObservableObject {
         if let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
             locations.append(SidebarLocation(id: "documents", title: "Documents", systemImage: "doc", url: documents))
         }
+        let applications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        if fm.fileExists(atPath: applications.path) {
+            locations.append(SidebarLocation(id: "applications", title: "Applications", systemImage: "square.grid.2x2", url: applications))
+        }
         self.sidebarLocations = locations
-        self.currentURL = initialURL
+        self.currentURL = initialURL.standardizedFileURL
 
         self.watcher = DirectoryWatcher { [weak self] in
             Task { @MainActor [weak self] in
-                self?.loadCurrentDirectory(clearFolderBadgeCache: false)
+                self?.loadCurrentDirectory(clearFolderSummaryCache: false)
             }
         }
 
-        loadCurrentDirectory(clearFolderBadgeCache: true)
+        loadCurrentDirectory(clearFolderSummaryCache: true)
+    }
+
+    var displayedItems: [FinderItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var filtered = items
+
+        if showChangedOnly {
+            filtered = filtered.filter { $0.hasGitActivity }
+        }
+        if !query.isEmpty {
+            filtered = filtered.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        }
+
+        filtered.sort(using: sortOrder)
+
+        // 기본 이름 정렬일 때는 Finder처럼 폴더를 상단에 유지
+        if let primary = sortOrder.first, primary.keyPath == \FinderItem.name {
+            let dirs = filtered.filter(\.isDirectory)
+            let files = filtered.filter { !$0.isDirectory }
+            return dirs + files
+        }
+        return filtered
+    }
+
+    var selectedItem: FinderItem? {
+        guard selection.count == 1, let id = selection.first else { return nil }
+        return items.first { $0.id == id }
+    }
+
+    var selectedItems: [FinderItem] {
+        items.filter { selection.contains($0.id) }
     }
 
     var canGoBack: Bool { !backStack.isEmpty }
     var canGoForward: Bool { !forwardStack.isEmpty }
     var canGoUp: Bool { currentURL.path != "/" }
+
+    var isInsideRepository: Bool {
+        if case .repository = repoBanner { return true }
+        return false
+    }
 
     var pathComponents: [(name: String, url: URL)] {
         var components: [(String, URL)] = []
@@ -69,24 +121,24 @@ final class FinderViewModel: ObservableObject {
         backStack.append(currentURL)
         forwardStack.removeAll()
         currentURL = target
-        selectedItemID = nil
-        loadCurrentDirectory(clearFolderBadgeCache: true)
+        selection.removeAll()
+        loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
     func goBack() {
         guard let previous = backStack.popLast() else { return }
         forwardStack.append(currentURL)
         currentURL = previous
-        selectedItemID = nil
-        loadCurrentDirectory(clearFolderBadgeCache: true)
+        selection.removeAll()
+        loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
     func goForward() {
         guard let next = forwardStack.popLast() else { return }
         backStack.append(currentURL)
         currentURL = next
-        selectedItemID = nil
-        loadCurrentDirectory(clearFolderBadgeCache: true)
+        selection.removeAll()
+        loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
     func goUp() {
@@ -95,36 +147,228 @@ final class FinderViewModel: ObservableObject {
     }
 
     func openItem(_ item: FinderItem) {
-        guard item.isDirectory, !item.isDeletedPlaceholder else { return }
-        navigate(to: item.url)
+        guard !item.isDeletedPlaceholder else { return }
+        if item.isDirectory {
+            navigate(to: item.url)
+        } else {
+            NSWorkspace.shared.open(item.url)
+        }
+    }
+
+    func openItems(_ ids: Set<FinderItem.ID>) {
+        let targets = items.filter { ids.contains($0.id) }
+        if targets.count == 1, let single = targets.first {
+            openItem(single)
+        } else {
+            for item in targets where !item.isDirectory && !item.isDeletedPlaceholder {
+                NSWorkspace.shared.open(item.url)
+            }
+        }
+    }
+
+    func revealInFinder(_ item: FinderItem) {
+        guard !item.isDeletedPlaceholder else {
+            NSWorkspace.shared.activateFileViewerSelecting([currentURL])
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+    }
+
+    func copyPath(_ item: FinderItem) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(item.url.path, forType: .string)
+    }
+
+    func openFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = currentURL
+        panel.prompt = "Open"
+        panel.message = "Choose a folder or Git repository to browse"
+        if panel.runModal() == .OK, let url = panel.url {
+            navigate(to: url)
+        }
+    }
+
+    func goToPath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Enter a folder path." }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) else {
+            return "Path does not exist: \(expanded)"
+        }
+        let targetURL = URL(fileURLWithPath: expanded, isDirectory: isDir.boolValue).standardizedFileURL
+        if isDir.boolValue {
+            navigate(to: targetURL)
+        } else {
+            navigate(to: targetURL.deletingLastPathComponent())
+        }
+        return nil
     }
 
     func toggleHiddenFiles() {
         showHiddenFiles.toggle()
-        loadCurrentDirectory(clearFolderBadgeCache: false)
+        loadCurrentDirectory(clearFolderSummaryCache: false)
+    }
+
+    func toggleChangedOnly() {
+        showChangedOnly.toggle()
+    }
+
+    func toggleInspector() {
+        showInspector.toggle()
     }
 
     func refresh() {
-        loadCurrentDirectory(clearFolderBadgeCache: true)
+        loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
-    private func loadCurrentDirectory(clearFolderBadgeCache: Bool) {
+    private func recordRecentRepository(rootURL: URL) {
+        let standardized = rootURL.standardizedFileURL
+        let entry = SidebarLocation(
+            id: "repo:\(standardized.path)",
+            title: standardized.lastPathComponent,
+            systemImage: "arrow.triangle.branch",
+            url: standardized
+        )
+        recentRepositories.removeAll { $0.url == standardized }
+        recentRepositories.insert(entry, at: 0)
+        if recentRepositories.count > 6 {
+            recentRepositories = Array(recentRepositories.prefix(6))
+        }
+    }
+
+    private func loadCurrentDirectory(clearFolderSummaryCache: Bool) {
+        loadTask?.cancel()
         badgeLoadTask?.cancel()
-        if clearFolderBadgeCache {
-            folderBadgeCache.removeAll()
+        loadGeneration &+= 1
+        let generation = loadGeneration
+
+        if clearFolderSummaryCache {
+            folderSummaryCache.removeAll()
         }
         isLoading = true
         errorMessage = nil
 
         let targetURL = currentURL
         let includeHidden = showHiddenFiles
+        let cachedSummaries = folderSummaryCache
 
-        // 1. Read directory entries safely
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = Self.scanDirectory(
+                targetURL: targetURL,
+                includeHidden: includeHidden,
+                cachedSummaries: cachedSummaries
+            )
+            if Task.isCancelled { return }
+
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation, self.currentURL == targetURL else { return }
+
+                switch outcome {
+                case let .failure(message):
+                    self.items = []
+                    self.changeMapCache = [:]
+                    self.repoBanner = .notARepository
+                    self.errorMessage = message
+                    self.isLoading = false
+                    self.watcher?.stop()
+
+                case let .success(result):
+                    self.changeMapCache = result.changeMap
+                    self.repoBanner = result.banner
+                    self.items = result.items
+                    self.isLoading = false
+
+                    if let repoRoot = result.workdirURL {
+                        self.recordRecentRepository(rootURL: repoRoot)
+                        self.watcher?.watch(url: repoRoot)
+                    } else {
+                        self.watcher?.watch(url: targetURL)
+                    }
+
+                    self.loadSubfolderRepoSummaries(
+                        for: result.items,
+                        targetURL: targetURL,
+                        generation: generation
+                    )
+                }
+            }
+        }
+    }
+
+    private func loadSubfolderRepoSummaries(
+        for builtItems: [FinderItem],
+        targetURL: URL,
+        generation: UInt64
+    ) {
+        let folderURLsToCheck = builtItems
+            .filter { $0.isDirectory && folderSummaryCache[$0.url] == nil }
+            .map(\.url)
+
+        guard !folderURLsToCheck.isEmpty else { return }
+
+        badgeLoadTask = Task.detached(priority: .utility) { [weak self] in
+            var computed: [URL: GitStatusSummary] = [:]
+            for folderURL in folderURLsToCheck {
+                if Task.isCancelled { return }
+                if let summary = GitStatusBadge.summary(forFolder: folderURL) {
+                    computed[folderURL] = summary
+                }
+            }
+            if Task.isCancelled { return }
+            let resolvedSummaries = computed
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation, self.currentURL == targetURL else { return }
+                for (url, summary) in resolvedSummaries {
+                    self.folderSummaryCache[url] = summary
+                }
+                for index in self.items.indices {
+                    let itemURL = self.items[index].url
+                    if let summary = resolvedSummaries[itemURL] {
+                        self.items[index].repoSummary = summary
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Background Directory & Git Scan
+
+    private enum ScanOutcome {
+        case success(ScanResult)
+        case failure(String)
+    }
+
+    private struct ScanResult {
+        let workdirURL: URL?
+        let changeMap: [String: GitFileChange]
+        let banner: RepoStatusBanner
+        let items: [FinderItem]
+    }
+
+    private struct RepoStatusResult {
+        let workdirURL: URL?
+        let changeMap: [String: GitFileChange]
+        let folderAggregates: [String: FolderGitAggregate]
+        let banner: RepoStatusBanner
+    }
+
+    private nonisolated static func scanDirectory(
+        targetURL: URL,
+        includeHidden: Bool,
+        cachedSummaries: [URL: GitStatusSummary]
+    ) -> ScanOutcome {
         let keys: [URLResourceKey] = [
             .isDirectoryKey,
             .isHiddenKey,
             .fileSizeKey,
             .contentModificationDateKey,
+            .localizedTypeDescriptionKey,
         ]
         let options: FileManager.DirectoryEnumerationOptions = includeHidden ? [] : [.skipsHiddenFiles]
 
@@ -136,24 +380,10 @@ final class FinderViewModel: ObservableObject {
                 options: options
             )
         } catch {
-            items = []
-            changeMapCache = [:]
-            repoBanner = .notARepository
-            errorMessage = "Cannot open \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)"
-            isLoading = false
-            watcher?.stop()
-            return
+            return .failure("Cannot open \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)")
         }
 
-        // 2. Single-pass git status for the enclosing repository (cached in changeMapCache)
-        let repoInfo = Self.loadRepositoryStatus(for: targetURL)
-        changeMapCache = repoInfo.changeMap
-        repoBanner = repoInfo.banner
-
-        let watchTarget = repoInfo.workdirURL ?? targetURL
-        watcher?.watch(url: watchTarget)
-
-        // 3. Build FinderItem rows using the cached changeMap
+        let repoInfo = loadRepositoryStatus(for: targetURL)
         var builtItems: [FinderItem] = []
         builtItems.reserveCapacity(rawURLs.count)
 
@@ -165,16 +395,18 @@ final class FinderViewModel: ObservableObject {
             let isHidden = resourceValues?.isHidden ?? fileURL.lastPathComponent.hasPrefix(".")
             let fileSize = resourceValues?.fileSize.map { Int64($0) }
             let modDate = resourceValues?.contentModificationDate
+            let kindDesc = resourceValues?.localizedTypeDescription ?? (isDirectory ? "Folder" : "Document")
 
-            let relPath = Self.relativePath(of: fileURL, to: repoInfo.workdirURL)
+            let relPath = relativePath(of: fileURL, to: repoInfo.workdirURL)
             if let relPath {
                 seenRelativePaths.insert(relPath)
             }
 
-            let change = relPath.flatMap { changeMapCache[$0] }
+            let change = relPath.flatMap { repoInfo.changeMap[$0] }
             let mark = isDirectory ? nil : change.flatMap { GitFileMark.from(status: $0.status) }
             let tooltip = isDirectory ? nil : change.map { GitFileMark.tooltip(for: $0) }
-            let cachedBadge = isDirectory ? folderBadgeCache[fileURL] : nil
+            let aggregate = isDirectory ? relPath.flatMap { repoInfo.folderAggregates[$0] } : nil
+            let cachedSummary = isDirectory ? cachedSummaries[fileURL] : nil
 
             builtItems.append(
                 FinderItem(
@@ -185,18 +417,21 @@ final class FinderViewModel: ObservableObject {
                     isHidden: isHidden,
                     size: fileSize,
                     modificationDate: modDate,
+                    kindDescription: kindDesc,
                     isDeletedPlaceholder: false,
                     gitMark: mark,
+                    gitChange: change,
                     gitTooltip: tooltip,
-                    repoBadge: cachedBadge
+                    folderAggregate: aggregate,
+                    repoSummary: cachedSummary
                 )
             )
         }
 
-        // 4. Include deleted files in the current directory so 'D' marks are visible
+        // 현재 폴더 내에서 삭제된 파일('D')을 가상 행으로 표시
         if let workdirURL = repoInfo.workdirURL {
-            let currentDirRel = Self.relativePath(of: targetURL, to: workdirURL) ?? ""
-            for (relPath, change) in changeMapCache where change.status.isDeleted {
+            let currentDirRel = relativePath(of: targetURL, to: workdirURL) ?? ""
+            for (relPath, change) in repoInfo.changeMap where change.status.isDeleted {
                 guard !seenRelativePaths.contains(relPath) else { continue }
                 let nsPath = relPath as NSString
                 let parentRel = nsPath.deletingLastPathComponent
@@ -214,66 +449,31 @@ final class FinderViewModel: ObservableObject {
                         isHidden: fileName.hasPrefix("."),
                         size: nil,
                         modificationDate: nil,
+                        kindDescription: "Deleted File",
                         isDeletedPlaceholder: true,
                         gitMark: .deleted,
+                        gitChange: change,
                         gitTooltip: GitFileMark.tooltip(for: change),
-                        repoBadge: nil
+                        folderAggregate: nil,
+                        repoSummary: nil
                     )
                 )
             }
         }
 
-        builtItems.sort { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory {
-                return lhs.isDirectory && !rhs.isDirectory
-            }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-
-        items = builtItems
-        isLoading = false
-
-        // 5. Load subfolder repository badges asynchronously (non-repo folders get nil)
-        let folderURLsToCheck = builtItems
-            .filter { $0.isDirectory && folderBadgeCache[$0.url] == nil }
-            .map(\.url)
-
-        guard !folderURLsToCheck.isEmpty else { return }
-
-        badgeLoadTask = Task.detached(priority: .utility) { [weak self] in
-            var computed: [URL: String] = [:]
-            for folderURL in folderURLsToCheck {
-                if Task.isCancelled { return }
-                if let badge = GitStatusBadge.summary(forFolder: folderURL)?.badgeText {
-                    computed[folderURL] = badge
-                }
-            }
-            if Task.isCancelled { return }
-            let resolvedBadges = computed
-            await MainActor.run { [weak self] in
-                guard let self, self.currentURL == targetURL else { return }
-                for (url, badge) in resolvedBadges {
-                    self.folderBadgeCache[url] = badge
-                }
-                for index in self.items.indices {
-                    let itemURL = self.items[index].url
-                    if let badge = resolvedBadges[itemURL] {
-                        self.items[index].repoBadge = badge
-                    }
-                }
-            }
-        }
+        return .success(
+            ScanResult(
+                workdirURL: repoInfo.workdirURL,
+                changeMap: repoInfo.changeMap,
+                banner: repoInfo.banner,
+                items: builtItems
+            )
+        )
     }
 
-    private struct RepoStatusResult {
-        let workdirURL: URL?
-        let changeMap: [String: GitFileChange]
-        let banner: RepoStatusBanner
-    }
-
-    private static func loadRepositoryStatus(for folderURL: URL) -> RepoStatusResult {
+    private nonisolated static func loadRepositoryStatus(for folderURL: URL) -> RepoStatusResult {
         guard let repo = try? GitRepository(url: folderURL, searchParentDirectories: true) else {
-            return RepoStatusResult(workdirURL: nil, changeMap: [:], banner: .notARepository)
+            return RepoStatusResult(workdirURL: nil, changeMap: [:], folderAggregates: [:], banner: .notARepository)
         }
         defer { repo.close() }
 
@@ -291,8 +491,33 @@ final class FinderViewModel: ObservableObject {
             )
             var map: [String: GitFileChange] = [:]
             map.reserveCapacity(changes.count)
+            var folderBuckets: [String: [GitFileMark: Int]] = [:]
+
             for change in changes {
                 map[change.path] = change
+                guard let mark = GitFileMark.from(status: change.status) else { continue }
+
+                // 모든 상위 디렉터리에 변경 집계 전파
+                var parent = (change.path as NSString).deletingLastPathComponent
+                while !parent.isEmpty && parent != "." && parent != "/" {
+                    folderBuckets[parent, default: [:]][mark, default: 0] += 1
+                    let next = (parent as NSString).deletingLastPathComponent
+                    if next == parent { break }
+                    parent = next
+                }
+            }
+
+            var aggregates: [String: FolderGitAggregate] = [:]
+            aggregates.reserveCapacity(folderBuckets.count)
+            for (folderPath, counts) in folderBuckets {
+                let total = counts.values.reduce(0, +)
+                if let dominant = counts.keys.min(by: { $0.priority < $1.priority }) {
+                    aggregates[folderPath] = FolderGitAggregate(
+                        dominantMark: dominant,
+                        changedCount: total,
+                        countsByMark: counts
+                    )
+                }
             }
 
             let summary = try? repo.snapshot()
@@ -310,8 +535,11 @@ final class FinderViewModel: ObservableObject {
             return RepoStatusResult(
                 workdirURL: workdirURL,
                 changeMap: map,
+                folderAggregates: aggregates,
                 banner: .repository(
+                    rootURL: workdirURL,
                     label: label,
+                    summary: summary,
                     isDetached: isDetached,
                     isEmptyRepo: isEmptyRepo,
                     changeCount: changes.count,
@@ -322,8 +550,11 @@ final class FinderViewModel: ObservableObject {
             return RepoStatusResult(
                 workdirURL: workdirURL,
                 changeMap: [:],
+                folderAggregates: [:],
                 banner: .repository(
+                    rootURL: workdirURL,
                     label: branch ?? (isDetached ? "Detached HEAD" : "Git Repository"),
+                    summary: nil,
                     isDetached: isDetached,
                     isEmptyRepo: isEmptyRepo,
                     changeCount: 0,
@@ -333,7 +564,7 @@ final class FinderViewModel: ObservableObject {
         }
     }
 
-    private static func relativePath(of fileURL: URL, to workdirURL: URL?) -> String? {
+    private nonisolated static func relativePath(of fileURL: URL, to workdirURL: URL?) -> String? {
         guard let workdirURL else { return nil }
         let rootPath = workdirURL.standardizedFileURL.path
         let targetPath = fileURL.standardizedFileURL.path

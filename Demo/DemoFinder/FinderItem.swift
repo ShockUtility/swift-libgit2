@@ -10,10 +10,23 @@ struct FinderItem: Identifiable, Hashable {
     let isHidden: Bool
     let size: Int64?
     let modificationDate: Date?
+    let kindDescription: String
     let isDeletedPlaceholder: Bool
     let gitMark: GitFileMark?
+    let gitChange: GitFileChange?
     let gitTooltip: String?
-    var repoBadge: String?
+    /// 현재 열려 있는 저장소 내부 하위 폴더에 변경된 파일이 있을 때의 집계.
+    let folderAggregate: FolderGitAggregate?
+    /// 이 폴더 자체가 독립적인 git 저장소일 때의 요약 (비동기 로드).
+    var repoSummary: GitStatusSummary?
+
+    var repoBadge: String? {
+        repoSummary?.badgeText
+    }
+
+    var hasGitActivity: Bool {
+        gitMark != nil || folderAggregate != nil || (repoSummary?.isDirty == true)
+    }
 
     var icon: NSImage {
         if isDeletedPlaceholder {
@@ -29,16 +42,31 @@ struct FinderItem: Identifiable, Hashable {
     }
 
     var formattedSize: String {
-        if isDeletedPlaceholder { return "—" }
-        if isDirectory { return "—" }
+        if isDeletedPlaceholder || isDirectory { return "—" }
         guard let size else { return "—" }
         return Self.byteFormatter.string(fromByteCount: size)
     }
 
+    var statusSortRank: Int {
+        if let mark = gitMark { return mark.priority }
+        if let agg = folderAggregate { return 10 + agg.dominantMark.priority }
+        if repoSummary != nil { return 20 }
+        return 100
+    }
+
+    var sizeSortValue: Int64 {
+        isDirectory ? -1 : (size ?? -1)
+    }
+
+    var dateSortValue: TimeInterval {
+        modificationDate?.timeIntervalSince1970 ?? 0
+    }
+
     static func == (lhs: FinderItem, rhs: FinderItem) -> Bool {
         lhs.id == rhs.id
-            && lhs.repoBadge == rhs.repoBadge
+            && lhs.repoSummary == rhs.repoSummary
             && lhs.gitMark == rhs.gitMark
+            && lhs.folderAggregate == rhs.folderAggregate
             && lhs.modificationDate == rhs.modificationDate
             && lhs.size == rhs.size
     }
@@ -70,5 +98,13 @@ struct SidebarLocation: Identifiable, Hashable {
 
 enum RepoStatusBanner: Equatable {
     case notARepository
-    case repository(label: String, isDetached: Bool, isEmptyRepo: Bool, changeCount: Int, errorNote: String?)
+    case repository(
+        rootURL: URL?,
+        label: String,
+        summary: GitStatusSummary?,
+        isDetached: Bool,
+        isEmptyRepo: Bool,
+        changeCount: Int,
+        errorNote: String?
+    )
 }

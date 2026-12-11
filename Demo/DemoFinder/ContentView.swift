@@ -1,73 +1,145 @@
+import SwiftLibGit2
 import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var viewModel: FinderViewModel
+    @State private var isShowingLegend = false
+    @State private var goToPathInput = ""
+    @State private var goToPathError: String?
 
     var body: some View {
         NavigationSplitView {
             sidebar
         } detail: {
-            detailPane
+            HStack(spacing: 0) {
+                detailPane
+                if viewModel.showInspector {
+                    Divider()
+                    InspectorView(viewModel: viewModel)
+                }
+            }
         }
         .navigationTitle(viewModel.currentURL.lastPathComponent.isEmpty ? "/" : viewModel.currentURL.lastPathComponent)
+        .searchable(text: $viewModel.searchText, placement: .toolbar, prompt: "Filter files")
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 Button(action: viewModel.goBack) {
                     Image(systemName: "chevron.left")
                 }
                 .disabled(!viewModel.canGoBack)
-                .help("Back")
+                .help("Back (⌘[)")
 
                 Button(action: viewModel.goForward) {
                     Image(systemName: "chevron.right")
                 }
                 .disabled(!viewModel.canGoForward)
-                .help("Forward")
+                .help("Forward (⌘])")
 
                 Button(action: viewModel.goUp) {
                     Image(systemName: "arrow.up")
                 }
                 .disabled(!viewModel.canGoUp)
-                .help("Enclosing Folder")
+                .help("Enclosing Folder (⌘↑)")
             }
 
             ToolbarItemGroup(placement: .automatic) {
+                Button(action: viewModel.openFolderPanel) {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .help("Open Folder… (⌘O)")
+
+                Button(action: viewModel.toggleChangedOnly) {
+                    Image(systemName: viewModel.showChangedOnly
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle")
+                }
+                .help(viewModel.showChangedOnly ? "Show All Files (⌘⇧M)" : "Show Changed Files Only (⌘⇧M)")
+
                 Button(action: viewModel.toggleHiddenFiles) {
                     Image(systemName: viewModel.showHiddenFiles ? "eye" : "eye.slash")
                 }
                 .help(viewModel.showHiddenFiles ? "Hide Hidden Files (⌘⇧.)" : "Show Hidden Files (⌘⇧.)")
 
+                Button {
+                    isShowingLegend.toggle()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .help("Git Mark Legend")
+                .popover(isPresented: $isShowingLegend, arrowEdge: .bottom) {
+                    GitLegendPopover()
+                }
+
                 Button(action: viewModel.refresh) {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help("Refresh (⌘R)")
+
+                Button(action: viewModel.toggleInspector) {
+                    Image(systemName: "sidebar.right")
+                }
+                .help(viewModel.showInspector ? "Hide Inspector (⌘⌥I)" : "Show Inspector (⌘⌥I)")
+            }
+        }
+        .sheet(isPresented: $viewModel.isShowingGoToFolder) {
+            goToFolderSheet
+        }
+        .onChange(of: viewModel.isShowingGoToFolder) { isPresented in
+            if isPresented {
+                goToPathInput = viewModel.currentURL.path
+                goToPathError = nil
             }
         }
     }
+
+    // MARK: - Sidebar
 
     private var sidebar: some View {
         List {
             Section("Favorites") {
                 ForEach(viewModel.sidebarLocations) { location in
-                    Button {
-                        viewModel.navigate(to: location.url)
-                    } label: {
-                        Label(location.title, systemImage: location.systemImage)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, 2)
-                    .listRowBackground(
-                        viewModel.currentURL.standardizedFileURL == location.url.standardizedFileURL
-                            ? Color.accentColor.opacity(0.18)
-                            : Color.clear
-                    )
+                    sidebarRow(location)
                 }
+            }
+
+            if !viewModel.recentRepositories.isEmpty {
+                Section("Repositories") {
+                    ForEach(viewModel.recentRepositories) { repo in
+                        sidebarRow(repo)
+                    }
+                }
+            }
+
+            Section {
+                Button(action: viewModel.openFolderPanel) {
+                    Label("Open Folder…", systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .padding(.vertical, 2)
             }
         }
         .listStyle(.sidebar)
-        .frame(minWidth: 180)
+        .frame(minWidth: 190)
     }
+
+    private func sidebarRow(_ location: SidebarLocation) -> some View {
+        let isActive = viewModel.currentURL.standardizedFileURL == location.url.standardizedFileURL
+        return Button {
+            viewModel.navigate(to: location.url)
+        } label: {
+            Label(location.title, systemImage: location.systemImage)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 2)
+        .listRowBackground(
+            isActive ? Color.accentColor.opacity(0.18) : Color.clear
+        )
+    }
+
+    // MARK: - Main Detail Pane
 
     private var detailPane: some View {
         VStack(spacing: 0) {
@@ -76,12 +148,10 @@ struct ContentView: View {
 
             if let errorMessage = viewModel.errorMessage {
                 errorStateView(message: errorMessage)
-            } else if viewModel.items.isEmpty {
+            } else if viewModel.displayedItems.isEmpty {
                 emptyFolderView
             } else {
-                fileListHeader
-                Divider()
-                fileList
+                fileTable
             }
 
             Divider()
@@ -99,88 +169,276 @@ struct ContentView: View {
                 Text("Not a Git repository")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            case let .repository(label, isDetached, isEmptyRepo, changeCount, errorNote):
+
+            case let .repository(rootURL, label, summary, isDetached, isEmptyRepo, changeCount, errorNote):
                 Image(systemName: "arrow.triangle.branch")
                     .foregroundStyle(isDetached ? .purple : .accentColor)
-                Text(label)
-                    .font(.caption.weight(.semibold))
-                if isDetached {
-                    Text("Detached HEAD")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.purple.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.purple)
-                } else if isEmptyRepo {
-                    Text("No commits yet")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.secondary)
+
+                if let branch = summary?.branch {
+                    Text(branch)
+                        .font(.caption.weight(.semibold))
+                } else {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
                 }
+
+                if let summary {
+                    if summary.ahead > 0 {
+                        statusPill("↑\(summary.ahead)", color: .blue, help: "\(summary.ahead) commit(s) ahead of upstream")
+                    }
+                    if summary.behind > 0 {
+                        statusPill("↓\(summary.behind)", color: .orange, help: "\(summary.behind) commit(s) behind upstream")
+                    }
+                    if summary.staged > 0 {
+                        statusPill("+\(summary.staged) staged", color: .green, help: "\(summary.staged) staged change(s)")
+                    }
+                    if summary.changed > 0 {
+                        statusPill("~\(summary.changed) modified", color: .orange, help: "\(summary.changed) working tree change(s)")
+                    }
+                    if summary.conflicted > 0 {
+                        statusPill("!\(summary.conflicted) conflict", color: .purple, help: "\(summary.conflicted) conflicted file(s)")
+                    }
+                    if !summary.isDirty && summary.ahead == 0 && summary.behind == 0 && !isEmptyRepo {
+                        statusPill("Clean", color: .secondary, help: "Working tree clean")
+                    }
+                }
+
+                if isDetached {
+                    statusPill("Detached HEAD", color: .purple, help: "HEAD is detached from any branch")
+                } else if isEmptyRepo {
+                    statusPill("No commits", color: .secondary, help: "Repository has no commits yet")
+                }
+
                 if let errorNote {
                     Text(errorNote)
                         .font(.caption)
                         .foregroundStyle(.red)
-                } else {
-                    Text("• \(changeCount) changed")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                }
+
+                if let rootURL, rootURL != viewModel.currentURL {
+                    Button {
+                        viewModel.navigate(to: rootURL)
+                    } label: {
+                        Text("Repo Root")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.link)
+                    .help("Jump to repository root: \(rootURL.path)")
+                }
+
+                if changeCount > 0 {
+                    Button {
+                        viewModel.toggleChangedOnly()
+                    } label: {
+                        Text(viewModel.showChangedOnly ? "Showing Changed (\(changeCount))" : "Filter Changed (\(changeCount))")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                viewModel.showChangedOnly
+                                    ? Color.accentColor.opacity(0.22)
+                                    : Color.secondary.opacity(0.12),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(viewModel.showChangedOnly ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
+
             Spacer()
-            Text("\(viewModel.items.count) items")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+
+            if viewModel.isLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            let visibleCount = viewModel.displayedItems.count
+            let totalCount = viewModel.items.count
+            if visibleCount != totalCount {
+                Text("\(visibleCount) of \(totalCount) items")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(totalCount) items")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var fileListHeader: some View {
-        HStack(spacing: 8) {
-            Text("Name")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Date Modified")
-                .frame(width: 150, alignment: .leading)
-            Text("Size")
-                .frame(width: 72, alignment: .trailing)
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(Color(nsColor: .controlBackgroundColor))
+    private func statusPill(_ text: String, color: Color, help: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+            .foregroundStyle(color)
+            .help(help)
     }
 
-    private var fileList: some View {
-        List(viewModel.items, selection: $viewModel.selectedItemID) { item in
-            FileRowView(item: item)
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    viewModel.openItem(item)
+    // MARK: - Native Finder Table
+
+    private var fileTable: some View {
+        Table(viewModel.displayedItems, selection: $viewModel.selection, sortOrder: $viewModel.sortOrder) {
+            TableColumn("Name", value: \.name) { item in
+                HStack(spacing: 7) {
+                    Image(nsImage: item.icon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 17, height: 17)
+                        .opacity(item.isDeletedPlaceholder ? 0.55 : 1.0)
+
+                    if let mark = item.gitMark {
+                        GitMarkBadge(mark: mark, size: 16)
+                            .help(item.gitTooltip ?? mark.title)
+                    }
+
+                    Text(item.name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .strikethrough(item.isDeletedPlaceholder, color: .red)
+                        .foregroundStyle(
+                            item.isDeletedPlaceholder
+                                ? .secondary
+                                : (item.isHidden ? .secondary : .primary)
+                        )
+
+                    if let repoBadge = item.repoBadge {
+                        Text(repoBadge)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 1.5)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                            .help("Git repository: \(repoBadge)")
+                    } else if let agg = item.folderAggregate {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(agg.dominantMark.color)
+                                .frame(width: 6, height: 6)
+                            Text("\(agg.changedCount)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(agg.dominantMark.color)
+                        }
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(agg.dominantMark.color.opacity(0.13), in: Capsule())
+                        .help(agg.tooltip)
+                    }
                 }
-                .tag(item.id)
+            }
+            .width(min: 220, ideal: 320)
+
+            TableColumn("Git", value: \.statusSortRank) { item in
+                if let mark = item.gitMark {
+                    Text(mark.shortLabel)
+                        .font(.caption)
+                        .foregroundStyle(mark.color)
+                        .help(item.gitTooltip ?? mark.title)
+                } else if let agg = item.folderAggregate {
+                    Text("\(agg.changedCount) changed")
+                        .font(.caption)
+                        .foregroundStyle(agg.dominantMark.color)
+                        .help(agg.tooltip)
+                } else if let summary = item.repoSummary {
+                    Text(summary.isDirty ? "Dirty repo" : "Clean repo")
+                        .font(.caption)
+                        .foregroundStyle(summary.isDirty ? .orange : .secondary)
+                } else {
+                    Text("—")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .width(min: 72, ideal: 88, max: 120)
+
+            TableColumn("Date Modified", value: \.dateSortValue) { item in
+                Text(item.formattedDate)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 120, ideal: 150, max: 200)
+
+            TableColumn("Size", value: \.sizeSortValue) { item in
+                Text(item.formattedSize)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 60, ideal: 76, max: 100)
+
+            TableColumn("Kind", value: \.kindDescription) { item in
+                Text(item.kindDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .width(min: 80, ideal: 110, max: 180)
         }
-        .listStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu(forSelectionType: FinderItem.ID.self) { ids in
+            if ids.count == 1, let id = ids.first, let item = viewModel.items.first(where: { $0.id == id }) {
+                if !item.isDeletedPlaceholder {
+                    Button(item.isDirectory ? "Open Folder" : "Open") {
+                        viewModel.openItem(item)
+                    }
+                    Button("Reveal in Finder") {
+                        viewModel.revealInFinder(item)
+                    }
+                    Divider()
+                }
+                Button("Copy Path") {
+                    viewModel.copyPath(item)
+                }
+            } else if ids.count > 1 {
+                Button("Open Selected Files") {
+                    viewModel.openItems(ids)
+                }
+            } else {
+                Button("Refresh") {
+                    viewModel.refresh()
+                }
+            }
+        } primaryAction: { ids in
+            viewModel.openItems(ids)
+        }
     }
+
+    // MARK: - Empty / Error / Breadcrumb
 
     private var emptyFolderView: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "folder")
+        VStack(spacing: 10) {
+            Image(systemName: viewModel.showChangedOnly || !viewModel.searchText.isEmpty ? "magnifyingglass" : "folder")
                 .font(.system(size: 32))
                 .foregroundStyle(.secondary)
-            Text("This folder is empty")
-                .font(.headline)
-                .foregroundStyle(.secondary)
+
+            if viewModel.showChangedOnly {
+                Text("No Git changes in this folder")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Button("Show All Files") {
+                    viewModel.toggleChangedOnly()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if !viewModel.searchText.isEmpty {
+                Text("No files matching \"\(viewModel.searchText)\"")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("This folder is empty")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func errorStateView(message: String) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 32))
                 .foregroundStyle(.orange)
@@ -189,82 +447,128 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 24)
+            Button("Go Up") {
+                viewModel.goUp()
+            }
+            .disabled(!viewModel.canGoUp)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var pathBreadcrumbBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(Array(viewModel.pathComponents.enumerated()), id: \.offset) { index, component in
-                    if index > 0 {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(viewModel.pathComponents.enumerated()), id: \.offset) { index, component in
+                        if index > 0 {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Button(component.name) {
+                            viewModel.navigate(to: component.url)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(index == viewModel.pathComponents.count - 1 ? .primary : .secondary)
                     }
-                    Button(component.name) {
-                        viewModel.navigate(to: component.url)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(index == viewModel.pathComponents.count - 1 ? .primary : .secondary)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+
+            if !viewModel.selection.isEmpty {
+                Text("\(viewModel.selection.count) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 12)
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
+
+    // MARK: - Go to Folder Sheet
+
+    private var goToFolderSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Go to Folder")
+                .font(.headline)
+
+            TextField("/path/to/folder or ~/Projects", text: $goToPathInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    submitGoToFolder()
+                }
+
+            if let goToPathError {
+                Text(goToPathError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    viewModel.isShowingGoToFolder = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Go") {
+                    submitGoToFolder()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+    }
+
+    private func submitGoToFolder() {
+        if let error = viewModel.goToPath(goToPathInput) {
+            goToPathError = error
+        } else {
+            viewModel.isShowingGoToFolder = false
+        }
+    }
 }
 
-private struct FileRowView: View {
-    let item: FinderItem
+struct GitMarkBadge: View {
+    let mark: GitFileMark
+    var size: CGFloat = 16
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(nsImage: item.icon)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 18, height: 18)
-                .opacity(item.isDeletedPlaceholder ? 0.55 : 1.0)
+        Text(mark.rawValue)
+            .font(.system(size: max(9, size * 0.62), weight: .bold, design: .monospaced))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(mark.color, in: RoundedRectangle(cornerRadius: max(3, size * 0.25)))
+    }
+}
 
-            if let mark = item.gitMark {
-                Text(mark.rawValue)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
-                    .background(mark.color, in: RoundedRectangle(cornerRadius: 4))
-                    .help(item.gitTooltip ?? mark.title)
+private struct GitLegendPopover: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Git File Marks")
+                .font(.headline)
+
+            ForEach(GitFileMark.allCases) { mark in
+                HStack(spacing: 8) {
+                    GitMarkBadge(mark: mark, size: 18)
+                    Text(mark.title)
+                        .font(.callout)
+                }
             }
 
-            Text(item.name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .strikethrough(item.isDeletedPlaceholder, color: .red)
-                .foregroundStyle(item.isDeletedPlaceholder ? .secondary : .primary)
+            Divider()
 
-            if let repoBadge = item.repoBadge {
-                Text(repoBadge)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
-                    .help("Git repository: \(repoBadge)")
-            }
-
-            Spacer(minLength: 8)
-
-            Text(item.formattedDate)
+            Text("Folders show either a repository badge (e.g. main *3) or a dot with the count of changed files inside.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 150, alignment: .leading)
-
-            Text(item.formattedSize)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 72, alignment: .trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 2)
+        .padding(14)
+        .frame(width: 260)
     }
 }
