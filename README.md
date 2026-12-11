@@ -14,7 +14,7 @@ if let summary = GitStatusBadge.summary(forFolder: folderURL) {
 
 - `vendor/libgit2` — libgit2 **1.9.7** 원본 소스(include, src/libgit2, src/util, deps/xdiff·pcre2·llhttp). 빌드는 CMake 없이 SwiftPM C 타겟이 직접 한다.
 - `Sources/SwiftLibGit2` — 저장소 열기, HEAD 브랜치, status 집계(staged/changed/conflicted), 파일별 변경 목록, ahead/behind, 해제(defer/close) 처리.
-- `demo/DemoFinder` — 파일·폴더 행별 git 마크를 표시하는 macOS SwiftUI 파인더 데모 앱.
+- `Demo/DemoFinder` — 파일·폴더 행별 git 마크를 표시하는 macOS SwiftUI 파인더 데모 앱.
 - `Scripts/update-libgit2.sh` — libgit2 새 버전으로 벤더 소스를 다시 채우는 스크립트.
 
 ## 왜 만들었나
@@ -102,7 +102,7 @@ swift run DemoFinder .
 
 ## 데모 파인더 앱 (`DemoFinder`)
 
-`demo/DemoFinder` 에 `SwiftLibGit2` 만 의존하는 macOS SwiftUI 파인더 데모가 들어 있다. 폴더를 열 때 `GitRepository.changes(...)` 를 한 번만 호출해 경로→상태 맵으로 캐시하고, FSEvents 로 변경을 감지해 갱신한다.
+`Demo/DemoFinder` 에 `SwiftLibGit2` 만 의존하는 macOS SwiftUI 파인더 데모가 들어 있다. 폴더를 열 때 `GitRepository.changes(...)` 를 한 번만 호출해 경로→상태 맵으로 캐시하고, FSEvents 로 변경을 감지해 갱신한다.
 
 ### 빌드와 실행
 
@@ -132,7 +132,7 @@ swift run DemoFinder .
 Package.swift
 Scripts/update-libgit2.sh          # 벤더 소스 갱신
 Sources/SwiftLibGit2/              # Swift API
-demo/DemoFinder/                   # SwiftUI 파인더 데모 앱
+Demo/DemoFinder/                   # SwiftUI 파인더 데모 앱
 Tests/SwiftLibGit2Tests/           # 단위 테스트
 vendor/libgit2/                    # libgit2 1.9.7 (CMake 파일 없음)
   include/  src/libgit2/  src/util/

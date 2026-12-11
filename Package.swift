@@ -118,7 +118,7 @@ let package = Package(
         .executableTarget(
             name: "DemoFinder",
             dependencies: ["SwiftLibGit2"],
-            path: "demo/DemoFinder"
+            path: "Demo/DemoFinder"
         ),
         .testTarget(
             name: "SwiftLibGit2Tests",
