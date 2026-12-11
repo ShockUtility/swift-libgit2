@@ -22,7 +22,7 @@ SOFTWARE.
 
 ---
 
-이 MIT 라이선스는 이 저장소에서 새로 작성한 코드(Sources/, Examples/, Tests/,
+이 MIT 라이선스는 이 저장소에서 새로 작성한 코드(Sources/, demo/, Tests/,
 Scripts/, Package.swift, 문서)에 적용된다. vendor/ 아래에 vendoring 한 libgit2 와
 그 의존 소스에는 각자의 라이선스가 적용되며, 그 내용은
 vendor/libgit2/COPYING 과 THIRD_PARTY_NOTICES.md 에 있다.

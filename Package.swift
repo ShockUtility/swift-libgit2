@@ -116,11 +116,6 @@ let package = Package(
             dependencies: ["Clibgit2"]
         ),
         .executableTarget(
-            name: "BadgeDemo",
-            dependencies: ["SwiftLibGit2"],
-            path: "Examples/BadgeDemo"
-        ),
-        .executableTarget(
             name: "DemoFinder",
             dependencies: ["SwiftLibGit2"],
             path: "demo/DemoFinder"
