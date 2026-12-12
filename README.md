@@ -76,11 +76,11 @@ let enclosing = try GitRepository(url: someFileURL, searchParentDirectories: tru
 | 타입 | 역할 |
 | --- | --- |
 | `LibGit2` | `git_libgit2_init()` 1회 처리, `LibGit2.version`, `LibGit2.features` |
-| `GitRepository` | 저장소 핸들. `init(url:searchParentDirectories:)`, `close()`, `headBranchName`, `isHeadDetached`, `status(...)`, `changes(...)`, `aheadBehind()`, `snapshot(...)` |
+| `GitRepository` | 저장소 핸들. `init(url:searchParentDirectories:)`, `close()`, `headBranchName`, `isHeadDetached`, `status(...)`, `changes(...)`, `aheadBehind()`, `snapshot(...)`, `gitDirectoryURL`, `commonDirectoryURL`, `isHeadUnborn`, `fileStatus(atRelativePath:)` |
 | `GitStatusSummary` | `branch`, `ahead`, `behind`, `staged`, `changed`, `conflicted`, `isDirty`, `badgeText` |
 | `GitFileChange` / `GitFileStatus` | 파일별 상대 경로(`path`, `oldPath`)와 `git_status_t` 플래그(`indexNew`, `workdirModified`, `workdirNew`, `workdirDeleted`, `indexRenamed`, `conflicted` 등) |
 | `GitStatusBadge` | `summary(forFolder:)`, `isRepository(at:)` |
-| `GitError` | 실패한 API 이름 + libgit2 오류 코드/메시지 |
+| `GitError` | 실패한 API 이름 + libgit2 오류 코드/메시지 (`Sendable`) |
 
 ### 집계 규칙
 

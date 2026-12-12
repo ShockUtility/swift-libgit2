@@ -64,6 +64,28 @@ public final class GitRepository {
         return URL(fileURLWithPath: String(cString: path), isDirectory: true)
     }
 
+    /// 실제 git 디렉터리 경로 (libgit2 가 주는 대로 끝에 `/` 가 붙는다).
+    ///
+    /// 일반 저장소면 `<workdir>/.git/` 이고, worktree 면 `.git` 파일이 가리키는
+    /// `<main>/.git/worktrees/<name>/` 이다. worktree 에서 `.git/index`·`HEAD`
+    /// 변경을 감시하려면 이 경로를 봐야 한다.
+    public var gitDirectoryURL: URL? {
+        guard let path = git_repository_path(handle) else { return nil }
+        return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    }
+
+    /// 공통 디렉터리 경로 (끝에 `/` 가 붙는다). worktree 면 메인 저장소의 `.git/`,
+    /// 일반 저장소면 `gitDirectoryURL` 과 같다. `refs/`·`packed-refs` 는 여기에 있다.
+    public var commonDirectoryURL: URL? {
+        guard let path = git_repository_commondir(handle) else { return nil }
+        return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    }
+
+    /// 커밋이 하나도 없는(unborn) HEAD 상태인지. `git init` 직후가 여기에 해당한다.
+    public var isHeadUnborn: Bool {
+        git_repository_head_unborn(handle) == 1
+    }
+
     /// HEAD 가 붙어 있는 브랜치 이름. detached HEAD 이거나 커밋이 하나도 없으면 `nil`.
     public var headBranchName: String? {
         guard let head = headReference() else { return nil }
@@ -254,6 +276,28 @@ public final class GitRepository {
             result.append(GitFileChange(path: path, oldPath: oldPath, status: status))
         }
         return result
+    }
+
+    /// 상대 경로 하나의 상태만 조회한다.
+    ///
+    /// 저장소 전체를 훑는 `changes(...)` 와 달리 `git_status_file` 한 번만 부르므로,
+    /// 파일 몇 개가 바뀐 상황의 증분 갱신에 쓴다.
+    ///
+    /// - Parameter path: 저장소 루트 기준 상대 경로 (`/` 구분자).
+    /// - Returns: 그 경로의 상태 문자. 변경이 없으면 빈 집합(`isEmpty == true`),
+    ///   저장소도 모르고 작업 폴더에도 없는 경로면 `nil`.
+    /// - Note: 이름 변경(`R`) 감지는 하지 않는다. rename 이 섮인 배치는 전체 스캔으로 처리할 것.
+    public func fileStatus(atRelativePath path: String) throws -> GitFileStatus? {
+        var flags: UInt32 = 0
+        let code = git_status_file(&flags, handle, path)
+        if code == GIT_ENOTFOUND.rawValue {
+            git_error_clear()
+            return nil
+        }
+        guard code == 0 else {
+            throw GitError.last(operation: "git_status_file", code: code)
+        }
+        return GitFileStatus(rawValue: flags)
     }
 
     // MARK: - 내부

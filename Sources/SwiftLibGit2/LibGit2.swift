@@ -45,7 +45,7 @@ public enum LibGit2 {
 }
 
 /// libgit2 호출이 실패했을 때 던지는 오류.
-public struct GitError: Error, Equatable, CustomStringConvertible {
+public struct GitError: Error, Equatable, Sendable, CustomStringConvertible {
     /// libgit2 오류 코드 (`git_error_code`, 0 이 아닌 값).
     public let code: Int32
     /// `git_error_last()` 가 알려준 메시지.
