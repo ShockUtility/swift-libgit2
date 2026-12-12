@@ -3,6 +3,25 @@ import Foundation
 import SwiftLibGit2
 import UniformTypeIdentifiers
 
+enum FinderViewMode: String, CaseIterable {
+    case list
+    case grid
+
+    var title: String {
+        switch self {
+        case .list: return "List"
+        case .grid: return "Grid"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .grid: return "square.grid.2x2"
+        }
+    }
+}
+
 @MainActor
 final class FinderViewModel: ObservableObject {
     @Published private(set) var currentURL: URL
@@ -15,6 +34,11 @@ final class FinderViewModel: ObservableObject {
     @Published var showHiddenFiles: Bool = false
     @Published var showChangedOnly: Bool = false
     @Published var showInspector: Bool = true
+    @Published var viewMode: FinderViewMode = .list {
+        didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: Self.viewModeDefaultsKey) }
+    }
+    @Published var markFilter: GitFileMark?
+    @Published var quickLookURL: URL?
     @Published var isShowingGoToFolder: Bool = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var repoBanner: RepoStatusBanner = .notARepository
@@ -22,6 +46,9 @@ final class FinderViewModel: ObservableObject {
     @Published private(set) var recentRepositories: [SidebarLocation] = []
 
     let sidebarLocations: [SidebarLocation]
+
+    private static let viewModeDefaultsKey = "DemoFinder.viewMode"
+    private static let recentRepositoriesDefaultsKey = "DemoFinder.recentRepositories"
 
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
@@ -53,6 +80,11 @@ final class FinderViewModel: ObservableObject {
         }
         self.sidebarLocations = locations
         self.currentURL = initialURL.standardizedFileURL
+        if let rawMode = UserDefaults.standard.string(forKey: Self.viewModeDefaultsKey),
+           let savedMode = FinderViewMode(rawValue: rawMode) {
+            self.viewMode = savedMode
+        }
+        self.recentRepositories = Self.loadRecentRepositories()
 
         self.watcher = DirectoryWatcher { [weak self] in
             Task { @MainActor [weak self] in
@@ -69,6 +101,12 @@ final class FinderViewModel: ObservableObject {
 
         if showChangedOnly {
             filtered = filtered.filter { $0.hasGitActivity }
+        }
+        if let markFilter {
+            filtered = filtered.filter { item in
+                item.gitMark == markFilter
+                    || (item.folderAggregate?.countsByMark[markFilter] ?? 0) > 0
+            }
         }
         if !query.isEmpty {
             filtered = filtered.filter { $0.name.localizedCaseInsensitiveContains(query) }
@@ -103,6 +141,24 @@ final class FinderViewModel: ObservableObject {
         return false
     }
 
+    /// 저장소 전체 변경을 마크별로 센 개수. 필터 칩에 쓴다.
+    var gitMarkCounts: [GitFileMark: Int] {
+        var counts: [GitFileMark: Int] = [:]
+        for change in changeMapCache.values {
+            if let mark = GitFileMark.from(status: change.status) {
+                counts[mark, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    var repositoryRootURL: URL? {
+        if case let .repository(rootURL, _, _, _, _, _, _) = repoBanner {
+            return rootURL
+        }
+        return nil
+    }
+
     var pathComponents: [(name: String, url: URL)] {
         var components: [(String, URL)] = []
         var cursor = currentURL.standardizedFileURL
@@ -122,6 +178,7 @@ final class FinderViewModel: ObservableObject {
         forwardStack.removeAll()
         currentURL = target
         selection.removeAll()
+        markFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -130,6 +187,7 @@ final class FinderViewModel: ObservableObject {
         forwardStack.append(currentURL)
         currentURL = previous
         selection.removeAll()
+        markFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -138,6 +196,7 @@ final class FinderViewModel: ObservableObject {
         backStack.append(currentURL)
         currentURL = next
         selection.removeAll()
+        markFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -178,6 +237,51 @@ final class FinderViewModel: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(item.url.path, forType: .string)
+    }
+
+    /// 저장소 루트 기준 상대 경로. 저장소 밖이면 `nil`.
+    func relativePath(for item: FinderItem) -> String? {
+        if let change = item.gitChange {
+            return change.path
+        }
+        return Self.relativePath(of: item.url, to: repositoryRootURL)
+    }
+
+    func copyRelativePath(_ item: FinderItem) {
+        guard let relativePath = relativePath(for: item) else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(relativePath, forType: .string)
+    }
+
+    func quickLook(_ item: FinderItem) {
+        guard !item.isDeletedPlaceholder else { return }
+        quickLookURL = item.url
+    }
+
+    func quickLookSelection() {
+        if let item = selectedItem {
+            quickLook(item)
+        }
+    }
+
+    func toggleMarkFilter(_ mark: GitFileMark) {
+        markFilter = (markFilter == mark) ? nil : mark
+        if markFilter != nil {
+            showChangedOnly = true
+        }
+    }
+
+    func clearMarkFilter() {
+        markFilter = nil
+    }
+
+    /// 창에 끌어다 놓은 폴더(또는 파일의 상위 폴더)로 이동한다.
+    func openDroppedURLs(_ urls: [URL]) {
+        guard let first = urls.first else { return }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir) else { return }
+        navigate(to: isDir.boolValue ? first : first.deletingLastPathComponent())
     }
 
     func openFolderPanel() {
@@ -239,6 +343,27 @@ final class FinderViewModel: ObservableObject {
         recentRepositories.insert(entry, at: 0)
         if recentRepositories.count > 6 {
             recentRepositories = Array(recentRepositories.prefix(6))
+        }
+        UserDefaults.standard.set(
+            recentRepositories.map { $0.url.path },
+            forKey: Self.recentRepositoriesDefaultsKey
+        )
+    }
+
+    private static func loadRecentRepositories() -> [SidebarLocation] {
+        let paths = UserDefaults.standard.stringArray(forKey: recentRepositoriesDefaultsKey) ?? []
+        return paths.compactMap { path in
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                return nil
+            }
+            let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            return SidebarLocation(
+                id: "repo:\(url.path)",
+                title: url.lastPathComponent,
+                systemImage: "arrow.triangle.branch",
+                url: url
+            )
         }
     }
 

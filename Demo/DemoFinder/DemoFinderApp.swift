@@ -76,6 +76,24 @@ struct DemoFinderApp: App {
             }
 
             CommandGroup(after: .sidebar) {
+                Button("List View") {
+                    viewModel.viewMode = .list
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Grid View") {
+                    viewModel.viewMode = .grid
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Quick Look") {
+                    viewModel.quickLookSelection()
+                }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(viewModel.selectedItem == nil || viewModel.selectedItem?.isDeletedPlaceholder == true)
+
+                Divider()
+
                 Button(viewModel.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files") {
                     viewModel.toggleHiddenFiles()
                 }
