@@ -53,6 +53,8 @@ final class FinderViewModel: ObservableObject {
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
     private var changeMapCache: [String: GitFileChange] = [:]
+    /// 마크 필터를 걸기 전의 "변경된 파일만" 상태. 필터를 풀면 그 상태로 되돌린다.
+    private var changedOnlyBeforeMarkFilter: Bool?
     private var folderSummaryCache: [URL: GitStatusSummary] = [:]
     private var loadTask: Task<Void, Never>?
     private var badgeLoadTask: Task<Void, Never>?
@@ -179,6 +181,7 @@ final class FinderViewModel: ObservableObject {
         currentURL = target
         selection.removeAll()
         markFilter = nil
+        changedOnlyBeforeMarkFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -188,6 +191,7 @@ final class FinderViewModel: ObservableObject {
         currentURL = previous
         selection.removeAll()
         markFilter = nil
+        changedOnlyBeforeMarkFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -197,6 +201,7 @@ final class FinderViewModel: ObservableObject {
         currentURL = next
         selection.removeAll()
         markFilter = nil
+        changedOnlyBeforeMarkFilter = nil
         loadCurrentDirectory(clearFolderSummaryCache: true)
     }
 
@@ -266,14 +271,23 @@ final class FinderViewModel: ObservableObject {
     }
 
     func toggleMarkFilter(_ mark: GitFileMark) {
-        markFilter = (markFilter == mark) ? nil : mark
-        if markFilter != nil {
-            showChangedOnly = true
+        if markFilter == mark {
+            clearMarkFilter()
+            return
         }
+        if changedOnlyBeforeMarkFilter == nil {
+            changedOnlyBeforeMarkFilter = showChangedOnly
+        }
+        markFilter = mark
+        showChangedOnly = true
     }
 
     func clearMarkFilter() {
         markFilter = nil
+        if let previous = changedOnlyBeforeMarkFilter {
+            showChangedOnly = previous
+            changedOnlyBeforeMarkFilter = nil
+        }
     }
 
     /// 창에 끌어다 놓은 폴더(또는 파일의 상위 폴더)로 이동한다.
