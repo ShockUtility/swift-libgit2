@@ -1,5 +1,8 @@
+import AppKit
+import QuickLook
 import SwiftLibGit2
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var viewModel: FinderViewModel
@@ -43,6 +46,16 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .automatic) {
+                Picker("View Mode", selection: $viewModel.viewMode) {
+                    ForEach(FinderViewMode.allCases, id: \.self) { mode in
+                        Image(systemName: mode.systemImage)
+                            .help(mode.title)
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .help("List (⌘1) / Grid (⌘2)")
+
                 Button(action: viewModel.openFolderPanel) {
                     Image(systemName: "folder.badge.plus")
                 }
@@ -90,6 +103,25 @@ struct ContentView: View {
                 goToPathError = nil
             }
         }
+        .quickLookPreview($viewModel.quickLookURL)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleDrop(providers: providers)
+        }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+        for provider in fileProviders {
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                guard let data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                DispatchQueue.main.async {
+                    viewModel.openDroppedURLs([url])
+                }
+            }
+        }
+        return true
     }
 
     // MARK: - Sidebar
@@ -144,12 +176,17 @@ struct ContentView: View {
     private var detailPane: some View {
         VStack(spacing: 0) {
             repoStatusBar
+            if viewModel.isInsideRepository && !viewModel.gitMarkCounts.isEmpty {
+                markFilterBar
+            }
             Divider()
 
             if let errorMessage = viewModel.errorMessage {
                 errorStateView(message: errorMessage)
             } else if viewModel.displayedItems.isEmpty {
                 emptyFolderView
+            } else if viewModel.viewMode == .grid {
+                fileGrid
             } else {
                 fileTable
             }
@@ -280,6 +317,185 @@ struct ContentView: View {
             .help(help)
     }
 
+    // MARK: - Git Mark Filter Chips
+
+    private var markFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.clearMarkFilter()
+                } label: {
+                    Text("All")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            viewModel.markFilter == nil
+                                ? Color.accentColor.opacity(0.22)
+                                : Color.secondary.opacity(0.12),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(viewModel.markFilter == nil ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(GitFileMark.allCases) { mark in
+                    if let count = viewModel.gitMarkCounts[mark], count > 0 {
+                        let isSelected = viewModel.markFilter == mark
+                        Button {
+                            viewModel.toggleMarkFilter(mark)
+                        } label: {
+                            HStack(spacing: 5) {
+                                GitMarkBadge(mark: mark, size: 14)
+                                Text("\(mark.shortLabel) \(count)")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                isSelected ? mark.color.opacity(0.22) : Color.secondary.opacity(0.10),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(isSelected ? mark.color.opacity(0.6) : Color.clear, lineWidth: 1)
+                            )
+                            .foregroundStyle(isSelected ? mark.color : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show only \(mark.title) files")
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    // MARK: - Icon Grid
+
+    private var fileGrid: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 118, maximum: 150), spacing: 14)],
+                spacing: 14
+            ) {
+                ForEach(viewModel.displayedItems) { item in
+                    gridCell(item)
+                }
+            }
+            .padding(16)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func gridCell(_ item: FinderItem) -> some View {
+        let isSelected = viewModel.selection.contains(item.id)
+        return VStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Image(nsImage: item.icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 52, height: 52)
+                    .opacity(item.isDeletedPlaceholder ? 0.55 : 1.0)
+                    .padding(10)
+
+                if let mark = item.gitMark {
+                    GitMarkBadge(mark: mark, size: 18)
+                        .offset(x: 4, y: -2)
+                        .help(item.gitTooltip ?? mark.title)
+                } else if let agg = item.folderAggregate {
+                    Text("\(agg.changedCount)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(agg.dominantMark.color, in: Capsule())
+                        .offset(x: 6, y: 0)
+                        .help(agg.tooltip)
+                }
+            }
+
+            Text(item.name)
+                .font(.caption)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .truncationMode(.middle)
+                .strikethrough(item.isDeletedPlaceholder, color: .red)
+                .foregroundStyle(item.isHidden || item.isDeletedPlaceholder ? .secondary : .primary)
+                .frame(maxWidth: .infinity)
+
+            if let repoBadge = item.repoBadge {
+                Text(repoBadge)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                Text(item.isDirectory ? "Folder" : item.formattedSize)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, minHeight: 128, alignment: .top)
+        .background(
+            isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.05),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1.5)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onTapGesture(count: 2) {
+            viewModel.selection = [item.id]
+            viewModel.openItem(item)
+        }
+        .onTapGesture {
+            if NSEvent.modifierFlags.contains(.command) {
+                if isSelected {
+                    viewModel.selection.remove(item.id)
+                } else {
+                    viewModel.selection.insert(item.id)
+                }
+            } else {
+                viewModel.selection = [item.id]
+            }
+        }
+        .contextMenu {
+            itemContextMenu(item)
+        }
+        .help(item.gitTooltip ?? item.url.path)
+    }
+
+    @ViewBuilder
+    private func itemContextMenu(_ item: FinderItem) -> some View {
+        if !item.isDeletedPlaceholder {
+            Button(item.isDirectory ? "Open Folder" : "Open") {
+                viewModel.openItem(item)
+            }
+            Button("Quick Look") {
+                viewModel.quickLook(item)
+            }
+            Button("Reveal in Finder") {
+                viewModel.revealInFinder(item)
+            }
+            Divider()
+        }
+        Button("Copy Path") {
+            viewModel.copyPath(item)
+        }
+        if viewModel.relativePath(for: item) != nil {
+            Button("Copy Relative Path") {
+                viewModel.copyRelativePath(item)
+            }
+        }
+    }
+
     // MARK: - Native Finder Table
 
     private var fileTable: some View {
@@ -391,18 +607,7 @@ struct ContentView: View {
         }
         .contextMenu(forSelectionType: FinderItem.ID.self) { ids in
             if ids.count == 1, let id = ids.first, let item = viewModel.items.first(where: { $0.id == id }) {
-                if !item.isDeletedPlaceholder {
-                    Button(item.isDirectory ? "Open Folder" : "Open") {
-                        viewModel.openItem(item)
-                    }
-                    Button("Reveal in Finder") {
-                        viewModel.revealInFinder(item)
-                    }
-                    Divider()
-                }
-                Button("Copy Path") {
-                    viewModel.copyPath(item)
-                }
+                itemContextMenu(item)
             } else if ids.count > 1 {
                 Button("Open Selected Files") {
                     viewModel.openItems(ids)
@@ -425,7 +630,16 @@ struct ContentView: View {
                 .font(.system(size: 32))
                 .foregroundStyle(.secondary)
 
-            if viewModel.showChangedOnly {
+            if let markFilter = viewModel.markFilter {
+                Text("No \(markFilter.shortLabel) files in this folder")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Button("Clear Filter") {
+                    viewModel.clearMarkFilter()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if viewModel.showChangedOnly {
                 Text("No Git changes in this folder")
                     .font(.headline)
                     .foregroundStyle(.secondary)

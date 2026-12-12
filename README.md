@@ -104,6 +104,12 @@ swift run DemoFinder .
 
 `Demo/DemoFinder` 에 `SwiftLibGit2` 만 의존하는 macOS SwiftUI 파인더 데모가 들어 있다. 폴더를 열 때 `GitRepository.changes(...)` 를 한 번만 호출해 경로→상태 맵으로 캐시하고, FSEvents 로 변경을 감지해 갱신한다.
 
+- 목록/그리드 보기 전환 (⌘1 / ⌘2, 마지막 보기 모드 기억)
+- Git 마크별 필터 칩 (Added / Modified / Untracked 등 개수 표시)
+- Quick Look 미리보기 (⌘Y), 폴더를 창에 끌어다 놓아 열기
+- 인스펙터의 staged·working tree·conflict 비율 막대
+- 최근 연 저장소 목록을 앱 재시작 후에도 유지, 저장소 기준 상대 경로 복사
+
 ### 빌드와 실행
 
 ```sh

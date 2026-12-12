@@ -130,6 +130,15 @@ struct InspectorView: View {
 
                 HStack(spacing: 6) {
                     Button {
+                        viewModel.quickLook(item)
+                    } label: {
+                        Label("Quick Look", systemImage: "eye")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
                         viewModel.revealInFinder(item)
                     } label: {
                         Label("Finder", systemImage: "magnifyingglass")
@@ -137,7 +146,9 @@ struct InspectorView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                }
 
+                HStack(spacing: 6) {
                     Button {
                         viewModel.copyPath(item)
                     } label: {
@@ -146,6 +157,18 @@ struct InspectorView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    if viewModel.relativePath(for: item) != nil {
+                        Button {
+                            viewModel.copyRelativePath(item)
+                        } label: {
+                            Label("Relative", systemImage: "link")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Copy path relative to repository root")
+                    }
                 }
             }
         }
@@ -252,6 +275,9 @@ struct InspectorView: View {
                 .foregroundStyle(.secondary)
 
             inspectorRow(label: "Branch", value: summary.branch ?? "Detached / Unborn")
+
+            changeBreakdownBar(summary: summary)
+
             if summary.ahead > 0 || summary.behind > 0 {
                 inspectorRow(label: "Upstream", value: "↑\(summary.ahead)  ↓\(summary.behind)")
             }
@@ -260,6 +286,58 @@ struct InspectorView: View {
             if summary.conflicted > 0 {
                 inspectorRow(label: "Conflicted", value: "\(summary.conflicted)")
             }
+        }
+    }
+
+    /// staged / working tree / conflicted 비율을 한 줄 막대로 보여준다.
+    @ViewBuilder
+    private func changeBreakdownBar(summary: GitStatusSummary) -> some View {
+        let total = summary.staged + summary.changed + summary.conflicted
+        if total == 0 {
+            Label("Working tree clean", systemImage: "checkmark.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+                .padding(.vertical, 2)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                GeometryReader { geometry in
+                    HStack(spacing: 2) {
+                        breakdownSegment(count: summary.staged, total: total, color: .green, width: geometry.size.width)
+                        breakdownSegment(count: summary.changed, total: total, color: .orange, width: geometry.size.width)
+                        breakdownSegment(count: summary.conflicted, total: total, color: .purple, width: geometry.size.width)
+                    }
+                }
+                .frame(height: 8)
+                .clipShape(Capsule())
+
+                HStack(spacing: 10) {
+                    breakdownLegend(label: "Staged", count: summary.staged, color: .green)
+                    breakdownLegend(label: "Modified", count: summary.changed, color: .orange)
+                    if summary.conflicted > 0 {
+                        breakdownLegend(label: "Conflict", count: summary.conflicted, color: .purple)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func breakdownSegment(count: Int, total: Int, color: Color, width: CGFloat) -> some View {
+        if count > 0 {
+            color
+                .frame(width: max(6, width * CGFloat(count) / CGFloat(total)))
+        }
+    }
+
+    private func breakdownLegend(label: String, count: Int, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text("\(label) \(count)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 
